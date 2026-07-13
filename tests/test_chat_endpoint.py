@@ -45,7 +45,7 @@ def app_client():
         guard_instance.is_digimon_related = AsyncMock(return_value=True)
         mock_guard_cls.return_value = guard_instance
 
-        # Redis mock — cache miss by default
+        # Redis mock — cache miss and empty history by default
         redis_instance = MagicMock()
         redis_instance.get = AsyncMock(return_value=None)
         redis_instance.set = AsyncMock()
@@ -83,6 +83,7 @@ def test_chat_response_structure(app_client):
     response = client.post("/api/v1/chat", json={"query": "Tell me about Agumon"})
     data = response.json()
     assert "response" in data
+    assert "conversation_id" in data
     assert "context_sources" in data
     assert "token_usage" in data
     assert "latency_ms" in data
@@ -92,6 +93,7 @@ def test_chat_cache_hit(app_client):
     client, redis_instance = app_client
     cached = {
         "response": "Cached answer about Agumon.",
+        "conversation_id": "cached-conv-id",
         "context_sources": [],
         "token_usage": {},
         "latency_ms": 5,

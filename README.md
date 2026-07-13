@@ -5,9 +5,33 @@
 ![FastAPI](https://img.shields.io/badge/FastAPI-0.115+-green.svg)
 ![License](https://img.shields.io/badge/License-MIT-yellow.svg)
 
-A production-ready RAG-powered knowledge assistant demonstrating modern LLM backend development practices: custom RAG pipeline, MCP server, PydanticAI tool-calling agent, LangGraph Corrective RAG, Langfuse observability, and semantic caching.
+A production-ready RAG-powered knowledge assistant demonstrating modern LLM backend development practices: custom RAG pipeline, MCP server, PydanticAI tool-calling agent, LangGraph Corrective RAG, Langfuse observability, streaming, and semantic caching.
 
 *Example domain: Digimon knowledge base (DAPI)*
+
+## Demo
+
+![Streaming demo](docs/demo.gif)
+
+> **Record your own**: install `asciinema` and `agg`, then run `./scripts/record_demo.sh` — it records the full multi-turn conversation and converts to `docs/demo.gif` automatically.
+>
+> ```bash
+> pip install asciinema          # or: brew install asciinema
+> cargo install --git https://github.com/asciinema/agg   # or: brew install agg
+> ./scripts/record_demo.sh
+> ```
+
+```bash
+# Multi-turn conversation via streaming
+curl -N -X POST http://localhost:8000/api/v1/chat/stream \
+  -H "Content-Type: application/json" \
+  -d '{"query": "Tell me about Agumon"}'
+
+# Follow-up — pass the conversation_id from the previous response
+curl -N -X POST http://localhost:8000/api/v1/chat/stream \
+  -H "Content-Type: application/json" \
+  -d '{"query": "What are its digivolutions?", "conversation_id": "<id from above>"}'
+```
 
 ## Tech Stack
 
@@ -67,6 +91,8 @@ A production-ready RAG-powered knowledge assistant demonstrating modern LLM back
 - **PydanticAI Agent** (`/api/v1/agent`): type-safe agent with 4 tools (RAG search, by name, by level, skills) and automatic tool selection
 - **LangGraph Corrective RAG** (`/api/v1/agent/graph`): agentic retrieve → grade → generate workflow with query rewriting when docs aren't relevant
 - **MCP Server**: 4 tools exposing Digimon data (by name, level, ID, skills)
+- **Conversation History**: Multi-turn memory stored in Redis — pass `conversation_id` to maintain context across calls (last 5 turns, 1h TTL)
+- **Streaming**: SSE endpoint (`/chat/stream`) returns tokens as they are generated — zero-buffering, real-time UX
 - **Observability**: Full tracing with Langfuse — per-trace numeric scores (latency, tokens, retrieval quality) and async LLM-as-judge evaluation (faithfulness, relevance, context relevance)
 - **Semantic Caching**: Redis-based response caching to reduce API costs
 - **Data Ingestion**: Async pipeline from [DAPI](https://digi-api.com/) → Voyage AI embeddings → Qdrant + PostgreSQL
@@ -202,7 +228,7 @@ GET /api/v1/health
 The ingestion pipeline fetches data from [DAPI](https://digi-api.com/):
 
 1. Fetches Digimon data (respects `INGEST_LIMIT` in `.env`)
-2. Prepares text chunks per Digimon (basic info, description, skills)
+2. Prepares text chunks per Digimon (basic info, description, skills, evolutions)
 3. Generates vector embeddings with Voyage AI (`voyage-3`, 1024 dims) in rate-limited batches
 4. Stores embeddings in Qdrant and metadata in PostgreSQL
 
@@ -290,6 +316,8 @@ This project demonstrates key skills for LLM Backend Developer roles:
 - [x] RAG evaluation pipeline with RAGAS (faithfulness, relevancy, precision, recall)
 - [x] Input guardrails to block off-topic queries (fail-open design)
 - [x] LLM-as-judge scoring in Langfuse (faithfulness, relevance, context relevance — async background task)
+- [x] Streaming SSE endpoint with real-time token delivery
+- [x] Conversation history with Redis (multi-turn, last 5 turns, 1h TTL)
 - [ ] Rate limiting and authentication
 
 ## Running Tests

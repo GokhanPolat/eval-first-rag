@@ -53,6 +53,16 @@ class DataIngestor:
         if skill_names:
             chunks.append(f"{name} has the following skills: {', '.join(skill_names)}")
 
+        priors = [d.get("digimon", "") for d in digimon.get("priorEvolutions", []) if d.get("digimon")]
+        nexts = [d.get("digimon", "") for d in digimon.get("nextEvolutions", []) if d.get("digimon")]
+        if priors or nexts:
+            parts = []
+            if priors:
+                parts.append(f"digivolves from {', '.join(priors[:10])}")
+            if nexts:
+                parts.append(f"digivolves into {', '.join(nexts[:15])}")
+            chunks.append(f"{name} {' and '.join(parts)}.")
+
         return chunks
 
     async def _fetch_details(self, basic_list: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
@@ -144,7 +154,7 @@ class DataIngestor:
             digimon_type = digimon.get("types", [{}])[0].get("type", "") if digimon.get("types") else ""
             attribute = digimon.get("attributes", [{}])[0].get("attribute", "") if digimon.get("attributes") else ""
 
-            point_id = digimon_id * 10 + j
+            point_id = digimon_id * 100 + j
             points.append(
                 PointStruct(
                     id=point_id,

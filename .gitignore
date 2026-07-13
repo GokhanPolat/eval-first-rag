@@ -55,3 +55,6 @@ htmlcov/
 
 # RAG evaluation cache
 scripts/.eval_cache.json
+
+# Demo recording source (GIF is committed; .cast is the raw asciinema file)
+docs/demo.cast

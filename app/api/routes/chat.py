@@ -1,4 +1,5 @@
 from fastapi import APIRouter, BackgroundTasks, HTTPException
+from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, Field
 from typing import Optional
 from app.rag.retriever import Retriever
@@ -11,7 +12,10 @@ from app.guardrails.input_guard import InputGuard, OFF_TOPIC_MESSAGE
 import hashlib
 import json
 import time
+import uuid
 import logging
+
+MAX_HISTORY_TURNS = 5  # Keep last 5 turns (10 messages) to bound prompt size
 
 logger = logging.getLogger(__name__)
 
@@ -20,15 +24,44 @@ router = APIRouter(prefix="/api/v1", tags=["chat"])
 
 class ChatRequest(BaseModel):
     query: str = Field(..., min_length=1, max_length=2000)
+    conversation_id: Optional[str] = None
     level_filter: Optional[str] = None
     type_filter: Optional[str] = None
 
 
 class ChatResponse(BaseModel):
     response: str
+    conversation_id: str
     context_sources: list
     token_usage: dict
     latency_ms: int
+
+
+async def _contextualize_query(query: str, history: list, llm_client) -> str:
+    """Rewrite a follow-up question to be standalone so the retriever can find relevant chunks.
+
+    E.g. "What are its digivolutions?" + Agumon history → "What are Agumon's digivolutions?"
+    Falls back to the original query if the LLM call fails.
+    """
+    if not history:
+        return query
+    try:
+        history_text = "\n".join(
+            f"{m['role'].capitalize()}: {m['content']}" for m in history[-4:]
+        )
+        prompt = (
+            f"Conversation so far:\n{history_text}\n\n"
+            f"Follow-up question: {query}\n\n"
+            "Rewrite the follow-up as a self-contained question with no pronouns (it, its, they, them). "
+            "If it is already standalone, return it unchanged. Return only the question, nothing else."
+        )
+        rewritten = (await llm_client.chat(prompt, max_tokens=80))["content"].strip()
+        if rewritten != query:
+            logger.info(f"[history] contextualized: {query!r} → {rewritten!r}")
+        return rewritten
+    except Exception as e:
+        logger.warning(f"[history] contextualization failed, using raw query: {e}")
+        return query
 
 
 async def _judge_response(trace_id: str, query: str, context_texts: list, answer: str) -> None:
@@ -61,23 +94,42 @@ async def chat(request: ChatRequest, background_tasks: BackgroundTasks):
     langfuse = LangfuseManager()
     
     try:
-        # Guardrail: block off-topic queries before any expensive operations
+        # Load conversation history first — needed to contextualize follow-up queries.
+        conversation_id = request.conversation_id or str(uuid.uuid4())
+        raw_history = await redis.get(f"conv:{conversation_id}")
+        history: list = raw_history if isinstance(raw_history, list) else []
+        if len(history) > MAX_HISTORY_TURNS * 2:
+            history = history[-(MAX_HISTORY_TURNS * 2):]
+
+        # Cache check for fresh sessions only (no history).
+        # Contextualized answers are session-specific and must not be shared across
+        # conversations — caching them under the raw query key would return the wrong
+        # answer when a different user asks the same pronoun-based follow-up.
+        cache_key = None
+        if not history:
+            query_hash = hashlib.sha256(request.query.encode()).hexdigest()[:16]
+            filters_hash = hashlib.md5(
+                json.dumps({"level": request.level_filter, "type": request.type_filter}, sort_keys=True).encode()
+            ).hexdigest()[:8]
+            cache_key = f"chat:{query_hash}:{filters_hash}"
+            cached_response = await redis.get(cache_key)
+            if cached_response:
+                logger.info(f"Cache hit for query: {request.query}")
+                cached_response["conversation_id"] = conversation_id
+                cached_response["latency_ms"] = int((time.time() - start_time) * 1000)
+                return ChatResponse(**cached_response)
+
+        # Contextualize query before guardrail: "What are its skills?" →
+        # "What are Agumon's skills?" so the guardrail sees the full intent.
+        # No-op (and no LLM call) when history is empty.
+        retrieval_query = await _contextualize_query(request.query, history, llm_client)
+
+        # Guardrail — runs on the contextualized query so follow-up questions
+        # about a previously discussed Digimon are never wrongly blocked.
         guard = InputGuard(llm_client)
-        if not await guard.is_digimon_related(request.query):
+        if not await guard.is_digimon_related(retrieval_query):
             raise HTTPException(status_code=400, detail=OFF_TOPIC_MESSAGE)
 
-        # Check cache first — include filters in the key to avoid collisions
-        query_hash = hashlib.sha256(request.query.encode()).hexdigest()[:16]
-        filters_hash = hashlib.md5(
-            json.dumps({"level": request.level_filter, "type": request.type_filter}, sort_keys=True).encode()
-        ).hexdigest()[:8]
-        cache_key = f"chat:{query_hash}:{filters_hash}"
-        cached_response = await redis.get(cache_key)
-        
-        if cached_response:
-            logger.info(f"Cache hit for query: {request.query}")
-            return ChatResponse(**cached_response)
-        
         # Build filters if provided
         filters = None
         if request.level_filter or request.type_filter:
@@ -86,10 +138,10 @@ async def chat(request: ChatRequest, background_tasks: BackgroundTasks):
                 filters["level"] = request.level_filter
             if request.type_filter:
                 filters["type"] = request.type_filter
-        
+
         # Retrieve relevant chunks
         retrieval_start = time.time()
-        context_chunks = await retriever.retrieve(request.query, limit=5, filters=filters)
+        context_chunks = await retriever.retrieve(retrieval_query, limit=5, filters=filters)
         retrieval_latency = int((time.time() - retrieval_start) * 1000)
         
         # Trace retrieval
@@ -101,11 +153,16 @@ async def chat(request: ChatRequest, background_tasks: BackgroundTasks):
             latency_ms=retrieval_latency
         )
         
-        # Build prompt
-        prompt = PromptBuilder.build_chat_prompt(request.query, context_chunks)
-        
-        # Get LLM response
-        llm_response = await llm_client.chat(prompt)
+        # Build context-aware user message (system prompt passed separately so
+        # it is not duplicated across history turns)
+        user_message = PromptBuilder.build_context_message(request.query, context_chunks)
+
+        # Get LLM response — history enables multi-turn conversation
+        llm_response = await llm_client.chat(
+            user_message,
+            history=history,
+            system=PromptBuilder.SYSTEM_PROMPT,
+        )
         
         # Calculate latency
         latency_ms = int((time.time() - start_time) * 1000)
@@ -120,12 +177,18 @@ async def chat(request: ChatRequest, background_tasks: BackgroundTasks):
             for chunk in context_chunks
         ]
         
+        # Save updated conversation history (plain query/answer, no context)
+        history.append({"role": "user", "content": request.query})
+        history.append({"role": "assistant", "content": llm_response["content"]})
+        await redis.set(f"conv:{conversation_id}", history, ttl=3600)
+
         # Build response
         response = ChatResponse(
             response=llm_response["content"],
+            conversation_id=conversation_id,
             context_sources=context_sources,
             token_usage=llm_response["usage"],
-            latency_ms=latency_ms
+            latency_ms=latency_ms,
         )
         
         # Trace chat interaction and schedule LLM-as-judge in background
@@ -147,8 +210,9 @@ async def chat(request: ChatRequest, background_tasks: BackgroundTasks):
                     _judge_response, trace_id, request.query, context_texts, llm_response["content"]
                 )
 
-        # Cache the response
-        await redis.set(cache_key, response.model_dump(), ttl=86400)
+        # Cache the response (fresh sessions only — history-based answers are session-specific)
+        if cache_key:
+            await redis.set(cache_key, response.model_dump(), ttl=86400)
 
         return response
 
@@ -163,3 +227,89 @@ async def chat(request: ChatRequest, background_tasks: BackgroundTasks):
         await llm_client.close()
         await redis.close()
         langfuse.flush()
+
+
+@router.post("/chat/stream")
+async def chat_stream(request: ChatRequest):
+    """Streaming chat endpoint — returns SSE tokens as they are generated.
+
+    HTTPException cannot be raised inside an async generator, so guardrail
+    and retrieval run before the StreamingResponse is created.
+    """
+    # Conversation history
+    conversation_id = request.conversation_id or str(uuid.uuid4())
+    redis_pre = RedisManager()
+    try:
+        raw_hist = await redis_pre.get(f"conv:{conversation_id}")
+        history: list = raw_hist if isinstance(raw_hist, list) else []
+        if len(history) > MAX_HISTORY_TURNS * 2:
+            history = history[-(MAX_HISTORY_TURNS * 2):]
+    finally:
+        await redis_pre.close()
+
+    # Contextualize then guard — both share one LLMClient.
+    # Contextualize first so follow-up pronouns are resolved before
+    # the guardrail evaluates the query.
+    llm_client = LLMClient()
+    try:
+        retrieval_query = await _contextualize_query(request.query, history, llm_client)
+        guard = InputGuard(llm_client)
+        if not await guard.is_digimon_related(retrieval_query):
+            raise HTTPException(status_code=400, detail=OFF_TOPIC_MESSAGE)
+    finally:
+        await llm_client.close()
+
+    # Retrieval
+    retriever = Retriever()
+    try:
+        filters = None
+        if request.level_filter or request.type_filter:
+            filters = {}
+            if request.level_filter:
+                filters["level"] = request.level_filter
+            if request.type_filter:
+                filters["type"] = request.type_filter
+        context_chunks = await retriever.retrieve(retrieval_query, limit=5, filters=filters)
+    finally:
+        await retriever.close()
+
+    user_message = PromptBuilder.build_context_message(request.query, context_chunks)
+
+    async def generate():
+        client = LLMClient()
+        langfuse = LangfuseManager()
+        redis = RedisManager()
+        start_time = time.time()
+        full_text = []
+        try:
+            async for chunk in client.stream(user_message, history=history, system=PromptBuilder.SYSTEM_PROMPT):
+                if chunk["type"] == "token":
+                    full_text.append(chunk["text"])
+                    yield f"data: {json.dumps({'token': chunk['text']})}\n\n"
+                elif chunk["type"] == "done":
+                    latency_ms = int((time.time() - start_time) * 1000)
+                    full_response = "".join(full_text)
+
+                    # Persist conversation history
+                    history.append({"role": "user", "content": request.query})
+                    history.append({"role": "assistant", "content": full_response})
+                    await redis.set(f"conv:{conversation_id}", history, ttl=3600)
+
+                    langfuse.trace_chat(
+                        query=request.query,
+                        response=full_response,
+                        context_chunks=context_chunks,
+                        token_usage=chunk["usage"],
+                        latency_ms=latency_ms,
+                    )
+                    langfuse.flush()
+                    yield f"data: {json.dumps({'done': True, 'conversation_id': conversation_id, 'latency_ms': latency_ms})}\n\n"
+        except Exception as e:
+            logger.error(f"Error in streaming chat: {e}")
+            yield f"data: {json.dumps({'error': 'Internal server error'})}\n\n"
+        finally:
+            await client.close()
+            await redis.close()
+            langfuse.flush()
+
+    return StreamingResponse(generate(), media_type="text/event-stream")

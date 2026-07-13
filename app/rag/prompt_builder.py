@@ -10,23 +10,20 @@ or information not present in the context. If the context does not contain the a
 say so briefly."""
     
     @staticmethod
-    def build_chat_prompt(query: str, context_chunks: List[Dict[str, Any]]) -> str:
-        """Build a chat prompt with RAG context."""
+    def build_context_message(query: str, context_chunks: List[Dict[str, Any]]) -> str:
+        """User message with RAG context — no system prompt (pass SYSTEM_PROMPT separately)."""
         context_text = ""
-        
         if context_chunks:
             context_text = "\n\nContext:\n"
             for i, chunk in enumerate(context_chunks, 1):
                 chunk_text = chunk.get("payload", {}).get("chunk_text", "")
                 digimon_name = chunk.get("payload", {}).get("name", "Unknown")
                 context_text += f"\n{i}. {digimon_name}: {chunk_text}"
-        
-        prompt = f"""{PromptBuilder.SYSTEM_PROMPT}
 
-{context_text}
+        return f"{context_text}\n\nQuestion: {query}"
 
-User Question: {query}
-
-Please provide a helpful and accurate answer based on the context above."""
-        
-        return prompt
+    @staticmethod
+    def build_chat_prompt(query: str, context_chunks: List[Dict[str, Any]]) -> str:
+        """Single-turn prompt (system + context + question) — use for non-history calls."""
+        context_message = PromptBuilder.build_context_message(query, context_chunks)
+        return f"{PromptBuilder.SYSTEM_PROMPT}\n{context_message}\n\nPlease provide a helpful and accurate answer based on the context above."
