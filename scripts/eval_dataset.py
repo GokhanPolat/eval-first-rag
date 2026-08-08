@@ -5,7 +5,8 @@ Level naming follows DAPI conventions (not Western fandom names):
   Child    = Rookie,      Adult   = Champion
   Perfect  = Ultimate,    Ultimate = Mega
 
-All Digimon here are confirmed present in the default 100-Digimon ingest.
+All Digimon here are confirmed present in the default 100-Digimon ingest
+(verified against Qdrant directly — see digimon_knowledge collection).
 """
 
 EVAL_DATASET = [
@@ -35,9 +36,9 @@ EVAL_DATASET = [
         "expected_digimon": "Metal Etemon",
     },
     {
-        "question": "What level is MetalGreymon?",
-        "ground_truth": "MetalGreymon is a Perfect level Digimon of the Cyborg type.",
-        "expected_digimon": "MetalGreymon",
+        "question": "What level is Andromon?",
+        "ground_truth": "Andromon is a Perfect level Digimon of the Cyborg type with Vaccine attribute.",
+        "expected_digimon": "Andromon",
     },
     {
         "question": "Describe the characteristics of Angemon.",

@@ -367,12 +367,17 @@ Output: per-question scores table + overall averages. Faithfulness < 0.7 indicat
 
 | Metric | Score | Threshold |
 |---|---|---|
-| `faithfulness` | 0.991 | ≥ 0.70 ✓ |
-| `context_precision` | 0.900 | ≥ 0.70 ✓ |
+| `faithfulness` | 1.000 | ≥ 0.70 ✓ |
+| `answer_relevancy` | 0.848 | ≥ 0.70 ✓ |
+| `context_precision` | 0.883 | ≥ 0.70 ✓ |
 | `context_recall` | 1.000 | ≥ 0.60 ✓ |
-| `answer_relevancy` | 0.558 | ≥ 0.70 ⚠ |
 
-> `answer_relevancy` below threshold is a known trade-off: the assistant returns complete Digimon profiles even for narrow questions, which RAGAS penalises by comparing inferred questions against the original. Faithfulness and recall are the critical production metrics.
+All four metrics pass threshold. `answer_relevancy` originally scored 0.558 — two compounding root causes were found and fixed:
+
+1. **Prompt scope discipline**: the system prompt didn't constrain answers to what was actually asked, so narrow questions ("What level is X?") got full Digimon profiles back. RAGAS's `ResponseRelevancy` reconstructs questions from the *answer* and compares them to the original — a bloated answer reconstructs into a generic question that doesn't match a narrow original. Fixed by instructing the model to answer only the requested aspect unless the question is an open request ("tell me about X").
+2. **Evaluation harness bug**: RAGAS's `ResponseRelevancy` embeds the original question with `embed_query()` and the reconstructed questions with `embed_documents()`. Voyage-3 is an asymmetric retrieval model — `input_type="query"` and `input_type="document"` land in different subspaces — so comparing a question against other questions this way artificially compressed the cosine similarity (verified directly: two near-identical paraphrases scored only 0.59 under the asymmetric call vs. 0.96 with symmetric embeddings). Fixed in `scripts/evaluate_rag.py` by embedding both sides with `input_type=None` (Voyage's general-purpose symmetric mode) for this metric only — production retrieval is untouched and still correctly uses the asymmetric query/document embeddings it was designed for.
+
+`context_precision` (0.883) has two individually low-scoring questions (~0.33–0.5) despite retrieving the correct chunk every time — RAGAS's precision metric is rank-sensitive, and for a couple of narrow single-fact questions the info-bearing chunk is outranked by that same Digimon's skills or evolution chunk. `context_recall` stays perfect because it only checks presence, not rank.
 
 ## Contributing
 

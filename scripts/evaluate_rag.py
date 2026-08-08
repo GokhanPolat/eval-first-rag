@@ -60,6 +60,26 @@ from scripts.eval_dataset import EVAL_DATASET
 _DEFAULT_CACHE = os.path.join(os.path.dirname(__file__), ".eval_cache.json")
 
 
+class SymmetricVoyageEmbeddings(VoyageAIEmbeddings):
+    """Voyage embeddings without the query/document asymmetry.
+
+    voyage-3 is tuned for retrieval: embed_query() uses input_type="query" and
+    embed_documents() uses input_type="document", which puts the two in
+    different (complementary) subspaces. RAGAS's ResponseRelevancy metric
+    compares a question against other questions (not a query against a
+    document), so that asymmetry compresses the cosine similarity and
+    artificially depresses the score. input_type=None gives Voyage's
+    general-purpose symmetric embedding, which is the correct choice for
+    question-to-question similarity.
+    """
+
+    def embed_query(self, text: str) -> list:
+        return self._embed_regular([text], input_type=None)[0]
+
+    def embed_documents(self, texts: list) -> list:
+        return self._embed_regular(texts, input_type=None)
+
+
 def _save_cache(samples: list, path: str) -> None:
     data = [
         {
@@ -134,7 +154,7 @@ def run_evaluation(samples: list) -> None:
         model="claude-haiku-4-5-20251001",
         api_key=settings.anthropic_api_key,
     ))
-    embeddings_judge = LangchainEmbeddingsWrapper(VoyageAIEmbeddings(
+    embeddings_judge = LangchainEmbeddingsWrapper(SymmetricVoyageEmbeddings(
         voyage_api_key=settings.voyage_api_key,
         model="voyage-3",
     ))

@@ -5,9 +5,12 @@ class PromptBuilder:
     """Build prompts for LLM with RAG context."""
     
     SYSTEM_PROMPT = """You are a Digimon expert assistant. Answer concisely and factually \
-using only the information in the provided context. Do not add closing questions, emojis, \
-or information not present in the context. If the context does not contain the answer, \
-say so briefly."""
+using only the information in the provided context. Answer only what the question asks — \
+if it asks about a specific aspect (e.g. level, type, attribute, skills, or evolutions), \
+respond with only that aspect and do not add the Digimon's other attributes. Only give a \
+full profile when the question is a general request (e.g. "tell me about X", "describe X"). \
+Do not add closing questions, emojis, or information not present in the context. If the \
+context does not contain the answer, say so briefly."""
     
     @staticmethod
     def build_context_message(query: str, context_chunks: List[Dict[str, Any]]) -> str:
